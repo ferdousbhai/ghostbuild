@@ -813,7 +813,7 @@ async function readErrorMessage(response: Response, fallback: string, origin?: s
     // Plain text error body
   }
   if (response.status === 402 && origin && !message.includes('/pricing')) {
-    return `${message} Start a 7-day free trial on Starter ($5/mo after): ${origin}/pricing?checkout=starter`;
+    return `${message} Upgrade to Starter ($5/mo) at ${origin}/pricing?checkout=starter`;
   }
   return message;
 }

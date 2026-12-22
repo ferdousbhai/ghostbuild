@@ -896,6 +896,15 @@ export class UserCloudflareAccountApi {
     requireServedWorkerSubdomain(await this.call<WorkerSubdomainState>(path, { method: 'GET' }));
   }
 
+  /** Disables the Worker's `*.workers.dev` route (404 when the Worker is already gone counts as done). */
+  async disableWorkerSubdomain(workerName: string): Promise<void> {
+    requireWorkerName(workerName);
+    await this.callOptional<unknown>(`/workers/scripts/${encodeURIComponent(workerName)}/subdomain`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled: false, previews_enabled: false }),
+    });
+  }
+
   private async call<T>(path: string, init: RequestInit): Promise<T> {
     const result = await this.callOptional<T>(path, init);
     if (result === null) {

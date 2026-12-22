@@ -340,6 +340,8 @@ const claimedDeploymentSchema = z.object({
   managedIsolation: z.optional(z.boolean()),
   /** Whether the project owner's hosting plan permits stateful add-ons (database, storage, KV). */
   allowAddons: z.optional(z.boolean()),
+  /** Optional published asset byte cap (e.g. 50 MB on the free trial tier). */
+  maxAssetBytes: z.optional(z.nullable(z.int().check(z.positive()))),
   /** Optional custom wildcard base domain configured for live hosted apps. */
   appBaseDomain: z.optional(z.nullable(z.string())),
   /** Public projects fail closed if the pre-deploy safety scan detects committed secrets or `.env` files. */

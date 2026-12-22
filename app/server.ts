@@ -186,6 +186,7 @@ import * as showcase from './server-handlers/showcase';
 import { pruneCloudflareAuthDataBestEffort } from './lib/cloudflare/data/cloudflare-auth-retention.server';
 import { retireEmptySpacesBestEffort } from './lib/.server/cloudflare/retire-spaces';
 import { sweepAccountRuntimesBestEffort } from './lib/.server/cloudflare/account-runtime-sweep';
+import { sweepHostingTrialsBestEffort } from './lib/.server/hosting';
 import { sweepManagedHostingUsageBestEffort } from './lib/.server/hosting/usage-monitor';
 import {
   backfillMissingCoversBestEffort,
@@ -539,6 +540,7 @@ export default {
         pruneFunnelEventsBestEffort(env.DB, controller.scheduledTime),
         sweepAccountRuntimesBestEffort(env, controller.scheduledTime),
         sweepManagedHostingUsageBestEffort(env, controller.scheduledTime),
+        sweepHostingTrialsBestEffort(env, controller.scheduledTime),
         retireEmptySpacesBestEffort(env),
         backfillMissingCoversBestEffort(env),
       ]),

@@ -3,7 +3,7 @@ import * as z from 'zod/mini';
 import { projectResourcePrefix } from '~/lib/.server/cloudflare/deploy-api-policy';
 import { SENDER } from '~/lib/.server/email-sender';
 import { controlPlaneDatabase } from '~/test/control-plane-d1';
-import { resolveUserHostingPlan, upsertHostingSubscription } from './plans';
+import { ensureFreeTrialStarted, resolveUserHostingPlan, upsertHostingSubscription } from './plans';
 import {
   sweepManagedHostingUsage,
   USAGE_SWEEP_INTERVAL_MS,
@@ -221,5 +221,34 @@ describe('managed hosting daily Cloudflare usage monitor', () => {
       scheduledTime: BASE_NOW,
     });
     expect(noManaged).toEqual({ checked: 0, warned: 0, skipped: 'no_managed_projects' });
+  });
+
+  it('formats 50 MB trial storage cleanly and recommends Starter ($5/mo) on 80% trial warning', async () => {
+    const { db } = seedWorld();
+    await ensureFreeTrialStarted(db, { OPERATOR_USER_IDS: 'op' }, 'alice', BASE_NOW);
+    const sentEmailSchema = z.object({ to: z.string(), subject: z.string(), text: z.string() });
+    const sentEmails: Array<z.infer<typeof sentEmailSchema>> = [];
+    const env = {
+      DB: db,
+      OPERATOR_USER_IDS: 'op',
+      PLATFORM_HOSTING_ACCOUNT_ID: ACCOUNT_ID,
+      PLATFORM_HOSTING_API_TOKEN: 'cf-token-test',
+      SIGN_IN_EMAIL: {
+        send: async (message: EmailMessage | EmailMessageBuilder) => {
+          sentEmails.push(sentEmailSchema.parse(message));
+          return { messageId: 'sent' };
+        },
+      },
+    };
+    const fetcher = makeGraphqlFetcher({
+      workers: [{ scriptName: 'alice-worker-1', requests: 85_000 }],
+    });
+    const result = await sweepManagedHostingUsage({ env, scheduledTime: BASE_NOW, fetcher });
+    expect(result).toEqual({ checked: 2, warned: 1, skipped: null });
+    expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]?.subject).toBe('GhostBuild usage is at 85% of your Free Trial plan');
+    expect(sentEmails[0]?.text).toContain('85k / 100k');
+    expect(sentEmails[0]?.text).toContain('/ 50 MB');
+    expect(sentEmails[0]?.text).toContain('Upgrade to Starter ($5/mo');
   });
 });

@@ -1,7 +1,12 @@
 import * as z from 'zod/mini';
 import { projectResourcePrefix } from '~/lib/.server/cloudflare/deploy-api-policy';
 import { SENDER } from '~/lib/.server/email-sender';
-import { formatUsageRequests, formatUsageStorage, type HostingPlanTier } from '~/lib/hosting-plans';
+import {
+  formatStorageAllowance,
+  formatUsageRequests,
+  formatUsageStorage,
+  type HostingPlanTier,
+} from '~/lib/hosting-plans';
 import { isOperatorUser, resolveUserHostingPlan } from './plans';
 import { findDefaultPlatformBackend } from './platform-hosting';
 import { readPlatformHostingConfig, type PlatformHostingEnv } from './types';
@@ -167,11 +172,13 @@ function buildUsageWarningEmail(args: {
   includedStorageGb: number;
 }) {
   const upgradeLine =
-    args.tier === 'starter'
-      ? 'Upgrade to Pro ($20/mo: 10M requests, 5 GB storage, 5 collaborators) or Scale ($50/mo: 50M requests, 25 GB storage, 15 collaborators) at https://ghostbuild.dev/pricing'
-      : args.tier === 'scale'
-        ? 'Need more than 50M requests/mo or 25 GB storage? Reply to this email or write to support@ghostbuild.dev for custom high-volume hosting.'
-        : 'Upgrade to Scale ($50/mo: 50M requests, 25 GB storage, 15 collaborators) at https://ghostbuild.dev/pricing';
+    args.tier === 'trial'
+      ? 'Upgrade to Starter ($5/mo: 3 apps, 1M requests, 1 GB storage) or Pro ($20/mo: 10M requests, 5 GB storage, databases & file uploads) at https://ghostbuild.dev/pricing'
+      : args.tier === 'starter'
+        ? 'Upgrade to Pro ($20/mo: 10M requests, 5 GB storage, 5 collaborators) or Scale ($50/mo: 50M requests, 25 GB storage, 15 collaborators) at https://ghostbuild.dev/pricing'
+        : args.tier === 'scale'
+          ? 'Need more than 50M requests/mo or 25 GB storage? Reply to this email or write to support@ghostbuild.dev for custom high-volume hosting.'
+          : 'Upgrade to Scale ($50/mo: 50M requests, 25 GB storage, 15 collaborators) at https://ghostbuild.dev/pricing';
 
   return {
     subject: `GhostBuild usage is at ${args.peakPercent}% of your ${args.planLabel} plan`,
@@ -179,7 +186,7 @@ function buildUsageWarningEmail(args: {
       `Your GhostBuild apps are at ${args.peakPercent}% of your ${args.planLabel} plan allowance over the last 30 days.`,
       '',
       `Requests (30d): ${formatUsageRequests(args.requests30d)} / ${formatUsageRequests(args.includedRequestsPerMonth)}`,
-      `Storage: ${formatUsageStorage(args.storageBytes)} / ${args.includedStorageGb} GB`,
+      `Storage: ${formatUsageStorage(args.storageBytes)} / ${formatStorageAllowance(args.includedStorageGb)}`,
       '',
       'Your apps stay online and there are no surprise overage charges.',
       '',

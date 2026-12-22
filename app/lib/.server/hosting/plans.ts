@@ -1,10 +1,13 @@
 import {
+  FREE_TRIAL_DAYS,
+  FREE_TRIAL_STORAGE_BYTES,
   limitsForHostingPlan,
   type HostingPlanLimits,
   type HostingPlanTier,
   type PaidHostingPlan,
   type SubscriptionStatus,
 } from '~/lib/hosting-plans';
+import { sha256Hex } from '~/lib/hex-digest';
 import type { PlatformHostingEnv } from './types';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -30,6 +33,14 @@ type UserHostingSubscription = {
   cancelAtPeriodEnd: boolean;
 };
 
+export type UserHostingTrial = {
+  startedAt: number;
+  endsAt: number;
+  pausedAt: number | null;
+  active: boolean;
+  expired: boolean;
+};
+
 export type ResolvedHostingPlan = {
   tier: HostingPlanTier;
   limits: HostingPlanLimits;
@@ -37,6 +48,7 @@ export type ResolvedHostingPlan = {
   invited: boolean;
   isOperator: boolean;
   subscription: UserHostingSubscription | null;
+  trial: UserHostingTrial | null;
 };
 
 export type HostingInviteRecord = {
@@ -63,7 +75,7 @@ export function isOperatorUser(env: PlatformHostingEnv | undefined, userId: stri
     .includes(userId);
 }
 
-type UserEmailRow = { email: string | null };
+type UserEmailRow = { email: string | null; emailVerified?: number | null; email_proven_at?: number | null };
 type InviteHitRow = { hit: number };
 type SubscriptionRow = {
   plan: PaidHostingPlan;
@@ -73,12 +85,106 @@ type SubscriptionRow = {
   current_period_end: number | null;
   cancel_at_period_end: number;
 };
+type TrialRow = {
+  email_hash: string;
+  user_id: string | null;
+  started_at: number;
+  ends_at: number;
+  paused_at: number | null;
+};
 type CountRow = { count: number };
 type UsageSnapshotRow = { requests_30d: number; storage_bytes: number; measured_at: number };
 
+/** Normalized SHA-256 digest used to enforce one no-card free trial per email without retaining PII on account erasure. */
+export function trialEmailHash(email: string): Promise<string> {
+  return sha256Hex(email.trim().toLowerCase());
+}
+
+function toUserTrial(row: TrialRow, now: number): UserHostingTrial {
+  const active = row.paused_at === null && now < row.ends_at;
+  return {
+    startedAt: row.started_at,
+    endsAt: row.ends_at,
+    pausedAt: row.paused_at,
+    active,
+    expired: !active,
+  };
+}
+
 /**
- * Resolves a signed-in user's effective hosting tier, quota limits, live usage, and Stripe subscription state.
- * Priority: `operator` > active `scale` > active `pro` > `invited` (free friend) > active `starter` > `none`.
+ * Starts a one-time 7-day no-card free trial for a signed-in user with a verified email, unless they are
+ * already an operator, invited friend, paid/former subscriber, or already used their trial (matched by email hash).
+ */
+export async function ensureFreeTrialStarted(
+  db: D1Database,
+  env: PlatformHostingEnv | undefined,
+  userId: string,
+  now = Date.now(),
+): Promise<UserHostingTrial | null> {
+  if (isOperatorUser(env, userId)) {
+    return null;
+  }
+  const userRow = await db
+    .prepare('SELECT email, emailVerified, email_proven_at FROM "user" WHERE id = ?1')
+    .bind(userId)
+    .first<UserEmailRow>();
+  const normalizedEmail = userRow?.email?.trim().toLowerCase() ?? null;
+  const emailVerified = Boolean(userRow && (userRow.emailVerified === 1 || userRow.email_proven_at !== null));
+  if (!normalizedEmail || !emailVerified) {
+    return null;
+  }
+  const emailHash = await trialEmailHash(normalizedEmail);
+  const [existingTrial, inviteRow, subRow] = await Promise.all([
+    db
+      .prepare('SELECT email_hash, user_id, started_at, ends_at, paused_at FROM hosting_trials WHERE email_hash = ?1')
+      .bind(emailHash)
+      .first<TrialRow>()
+      .catch(() => null),
+    db
+      .prepare('SELECT 1 AS hit FROM hosting_invites WHERE email = ?1')
+      .bind(normalizedEmail)
+      .first<InviteHitRow>()
+      .catch(() => null),
+    db
+      .prepare('SELECT 1 AS hit FROM hosting_subscriptions WHERE user_id = ?1')
+      .bind(userId)
+      .first<InviteHitRow>()
+      .catch(() => null),
+  ]);
+  if (existingTrial) {
+    if (existingTrial.user_id !== userId) {
+      await db
+        .prepare('UPDATE hosting_trials SET user_id = ?1 WHERE email_hash = ?2')
+        .bind(userId, emailHash)
+        .run()
+        .catch(() => undefined);
+    }
+    return toUserTrial({ ...existingTrial, user_id: userId }, now);
+  }
+  if (inviteRow !== null || subRow !== null) {
+    return null;
+  }
+  const endsAt = now + FREE_TRIAL_DAYS * DAY_MS;
+  await db
+    .prepare(
+      `INSERT INTO hosting_trials (email_hash, user_id, started_at, ends_at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(email_hash) DO NOTHING`,
+    )
+    .bind(emailHash, userId, now, endsAt)
+    .run()
+    .catch(() => undefined);
+  const created = await db
+    .prepare('SELECT email_hash, user_id, started_at, ends_at, paused_at FROM hosting_trials WHERE email_hash = ?1')
+    .bind(emailHash)
+    .first<TrialRow>()
+    .catch(() => null);
+  return created ? toUserTrial(created, now) : null;
+}
+
+/**
+ * Resolves a signed-in user's effective hosting tier, quota limits, live usage, trial state, and Stripe subscription state.
+ * Priority: `operator` > active `scale` > active `pro` > `invited` (free friend) > active `starter` > active `trial` > `none`.
  */
 export async function resolveUserHostingPlan(
   db: D1Database,
@@ -89,10 +195,11 @@ export async function resolveUserHostingPlan(
   const operator = isOperatorUser(env, userId);
   const userRow = await db.prepare('SELECT email FROM "user" WHERE id = ?1').bind(userId).first<UserEmailRow>();
   const normalizedEmail = userRow?.email?.trim().toLowerCase() ?? null;
+  const emailHash = normalizedEmail ? await trialEmailHash(normalizedEmail) : null;
   const sinceDay = now - DAY_MS;
   const sinceMonth = now - MONTH_MS;
 
-  const [inviteRow, subRow, projectsRow, deploysDayRow, deploysMonthRow, usageRow] = await Promise.all([
+  const [inviteRow, subRow, trialRow, projectsRow, deploysDayRow, deploysMonthRow, usageRow] = await Promise.all([
     normalizedEmail
       ? db
           .prepare('SELECT 1 AS hit FROM hosting_invites WHERE email = ?1')
@@ -108,6 +215,23 @@ export async function resolveUserHostingPlan(
       .bind(userId)
       .first<SubscriptionRow>()
       .catch(() => null),
+    emailHash
+      ? db
+          .prepare(
+            `SELECT email_hash, user_id, started_at, ends_at, paused_at
+             FROM hosting_trials WHERE email_hash = ?1 OR user_id = ?2 LIMIT 1`,
+          )
+          .bind(emailHash, userId)
+          .first<TrialRow>()
+          .catch(() => null)
+      : db
+          .prepare(
+            `SELECT email_hash, user_id, started_at, ends_at, paused_at
+             FROM hosting_trials WHERE user_id = ?1 LIMIT 1`,
+          )
+          .bind(userId)
+          .first<TrialRow>()
+          .catch(() => null),
     db
       .prepare('SELECT COUNT(*) AS count FROM org_projects WHERE created_by = ?1')
       .bind(userId)
@@ -153,6 +277,7 @@ export async function resolveUserHostingPlan(
     : null;
   const activePaidPlan =
     subscription && (subscription.status === 'active' || subscription.status === 'trialing') ? subscription.plan : null;
+  const trial = trialRow ? toUserTrial(trialRow, now) : null;
 
   let tier: HostingPlanTier = 'none';
   if (operator) {
@@ -165,6 +290,8 @@ export async function resolveUserHostingPlan(
     tier = 'invited';
   } else if (activePaidPlan === 'starter') {
     tier = 'starter';
+  } else if (trial?.active && subscription === null) {
+    tier = 'trial';
   }
 
   return {
@@ -181,6 +308,7 @@ export async function resolveUserHostingPlan(
     invited,
     isOperator: operator,
     subscription,
+    trial,
   };
 }
 
@@ -189,30 +317,34 @@ export async function assertCanCreateProject(
   db: D1Database,
   env: PlatformHostingEnv | undefined,
   userId: string,
+  now = Date.now(),
 ): Promise<HostingGateResult> {
-  const plan = await resolveUserHostingPlan(db, env, userId);
+  const plan = await resolveUserHostingPlan(db, env, userId, now);
   if (!plan.limits.canHost) {
     return {
       allowed: false,
       status: 402,
       code: 'hosting_plan_required',
-      error: 'Hosting is invite-only or requires a Starter ($5/mo) plan. Open Settings to check plans.',
+      error: plan.trial?.expired
+        ? 'Your 7-day free trial ended. Upgrade to Starter ($5/mo) in Settings to create and host apps.'
+        : 'Hosting requires a Starter ($5/mo) plan or invite. Open Settings to check plans.',
       plan,
     };
   }
   if (plan.usage.projectCount >= plan.limits.maxProjects) {
+    const noun = plan.limits.maxProjects === 1 ? 'project' : 'projects';
     return {
       allowed: false,
       status: 403,
       code: 'project_quota_exceeded',
-      error: `Your ${plan.limits.label} plan includes up to ${plan.limits.maxProjects} projects. Upgrade in Settings or delete an existing project.`,
+      error: `Your ${plan.limits.label} plan includes up to ${plan.limits.maxProjects} ${noun}. Upgrade in Settings or delete an existing project.`,
       plan,
     };
   }
   return { allowed: true, plan };
 }
 
-/** Enforces hosting plan access, 24h & 30d deploy quotas, and the platform-wide daily deploy circuit breaker. */
+/** Enforces hosting plan access, 24h & 30d deploy quotas, trial storage cap, and the platform-wide daily deploy circuit breaker. */
 export async function assertCanDeployProject(
   db: D1Database,
   env: PlatformHostingEnv | undefined,
@@ -225,7 +357,18 @@ export async function assertCanDeployProject(
       allowed: false,
       status: 402,
       code: 'hosting_plan_required',
-      error: 'An invite or active Starter ($5/mo) plan is required to publish live apps.',
+      error: plan.trial?.expired
+        ? 'Your 7-day free trial ended. Upgrade to Starter ($5/mo) in Settings to bring your app back online.'
+        : 'An active Starter ($5/mo) plan or invite is required to publish live apps.',
+      plan,
+    };
+  }
+  if (plan.tier === 'trial' && plan.usage.storageBytes > FREE_TRIAL_STORAGE_BYTES) {
+    return {
+      allowed: false,
+      status: 402,
+      code: 'storage_quota_exceeded',
+      error: 'Your free trial includes up to 50 MB of storage. Upgrade to Starter ($5/mo, 1 GB) in Settings.',
       plan,
     };
   }
@@ -284,7 +427,10 @@ export async function assertCanAddCollaborator(
       allowed: false,
       status: 402,
       code: 'hosting_plan_required',
-      error: 'An active hosting plan is required to invite collaborators.',
+      error:
+        plan.tier === 'trial'
+          ? 'Collaborators require Starter ($5/mo) or higher. Upgrade in Settings to share edit access.'
+          : 'An active hosting plan is required to invite collaborators.',
       plan,
     };
   }

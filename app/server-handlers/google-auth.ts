@@ -1,7 +1,7 @@
 import * as z from 'zod/mini';
 import { createAuthSession, upsertVerifiedEmailUser } from '~/lib/.server/auth';
 import { readGoogleAdsConfig } from '~/lib/.server/google-ads';
-import { ensureManagedUserSpace } from '~/lib/.server/hosting';
+import { ensureFreeTrialStarted, ensureManagedUserSpace } from '~/lib/.server/hosting';
 import { IdentityConflictError } from '~/lib/.server/identity-conflict-error';
 import { publicOrigin } from '~/lib/.server/public-origin';
 import {
@@ -144,6 +144,7 @@ export async function completeGoogleSignInAction({ request, env }: { request: Re
       image: info.picture,
       googleSubject: info.sub,
     });
+    await ensureFreeTrialStarted(env.DB, env, user.id).catch(() => undefined);
     await ensureManagedUserSpace(env.DB, env, user.id).catch(() => undefined);
     const { cookie } = await createAuthSession(env, user.id, request);
     const redirectTarget = new URL(returnTo, url.origin);

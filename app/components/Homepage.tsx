@@ -52,7 +52,7 @@ export function Homepage({ featuredProjects = [] }: { featuredProjects?: PublicP
               <SignInPrompt title="" returnTo="/" showBrand={false} embedded />
               <p className="font-mono text-xs text-content-tertiary">
                 <Link to="/pricing" className="text-content-secondary no-underline hover:text-content-primary">
-                  7-day free trial · $5/mo
+                  Free for 7 days · No card · Then $5/mo
                 </Link>
                 {' · '}
                 <a

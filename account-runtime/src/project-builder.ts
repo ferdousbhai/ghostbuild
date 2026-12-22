@@ -7,6 +7,7 @@ import {
   collaboratorRefusal,
   deployAddonsPolicyCheck,
   deployApiDecision,
+  deployAssetsSizeCheck,
   deployBindingsCheck,
   deployTenantIsolationCheck,
   isCloudChefResourceName,
@@ -213,6 +214,8 @@ type Job = {
   managedIsolation: boolean;
   /** Whether the project owner's hosting plan permits stateful add-ons (database, storage, KV, queues). */
   allowAddons: boolean;
+  /** Optional published asset byte cap (e.g. 50 MB on the free trial tier). */
+  maxAssetBytes: number | null;
   /** Optional custom wildcard base domain for managed hosted apps (e.g. `ghostbuild.dev`). */
   appBaseDomain: string | null;
   /** Whether the project is public (public projects block deploy on detected secrets; private projects warn). */
@@ -222,7 +225,10 @@ type Job = {
 };
 
 /** A job as the deploy gate and the token are asked about it. */
-type JobRef = Pick<Job, 'deploymentId' | 'orgProjectId' | 'userId' | 'restricted' | 'managedIsolation' | 'allowAddons'>;
+type JobRef = Pick<
+  Job,
+  'deploymentId' | 'orgProjectId' | 'userId' | 'restricted' | 'managedIsolation' | 'allowAddons' | 'maxAssetBytes'
+>;
 
 type JobRow = {
   deployment_id: string;
@@ -246,6 +252,7 @@ type JobRow = {
   restricted: number;
   managed_isolation: number;
   allow_addons: number;
+  max_asset_bytes: number | null;
   app_base_domain: string | null;
   is_public: number;
   deps_key: string | null;
@@ -383,6 +390,11 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
     }
     try {
       ctx.storage.sql.exec('ALTER TABLE builder_jobs ADD COLUMN allow_addons INTEGER NOT NULL DEFAULT 1');
+    } catch {
+      // Column already exists on fresh or upgraded objects.
+    }
+    try {
+      ctx.storage.sql.exec('ALTER TABLE builder_jobs ADD COLUMN max_asset_bytes INTEGER');
     } catch {
       // Column already exists on fresh or upgraded objects.
     }
@@ -533,6 +545,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
       restricted: claimed.restricted === true,
       managedIsolation: claimed.managedIsolation !== false,
       allowAddons: claimed.allowAddons !== false,
+      maxAssetBytes: claimed.maxAssetBytes ?? null,
       appBaseDomain: claimed.appBaseDomain ?? null,
       isPublic: claimed.isPublic === true,
     };
@@ -608,6 +621,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
       restricted: claimed.restricted === true,
       managedIsolation: claimed.managedIsolation !== false,
       allowAddons: claimed.allowAddons !== false,
+      maxAssetBytes: claimed.maxAssetBytes ?? null,
       appBaseDomain: claimed.appBaseDomain ?? null,
       isPublic: claimed.isPublic === true,
     });
@@ -656,6 +670,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
       | 'restricted'
       | 'managedIsolation'
       | 'allowAddons'
+      | 'maxAssetBytes'
       | 'appBaseDomain'
       | 'isPublic'
     >,
@@ -663,15 +678,16 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
   ): Promise<void> {
     this.ctx.storage.sql.exec(
       `INSERT INTO builder_jobs (deployment_id, org_project_id, user_id, repo, branch, commit_sha, kind, recorded_worker, status,
-         created_at, project_slug, restricted, managed_isolation, allow_addons, app_base_domain, is_public)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
+         created_at, project_slug, restricted, managed_isolation, allow_addons, max_asset_bytes, app_base_domain, is_public)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(deployment_id) DO UPDATE SET user_id = excluded.user_id, repo = excluded.repo,
          recorded_worker = excluded.recorded_worker,
          status = 'pending', step = 'prepare', restarts = 0, waits = 0, plan = NULL, worker_name = NULL,
          name_taken = 0, deploy_config = NULL, migrated = 0, deps_key = NULL, created_at = excluded.created_at,
          project_slug = excluded.project_slug, restricted = excluded.restricted,
          managed_isolation = excluded.managed_isolation, allow_addons = excluded.allow_addons,
-         app_base_domain = excluded.app_base_domain, is_public = excluded.is_public`,
+         max_asset_bytes = excluded.max_asset_bytes, app_base_domain = excluded.app_base_domain,
+         is_public = excluded.is_public`,
       job.deploymentId,
       job.orgProjectId,
       job.userId,
@@ -685,6 +701,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
       job.restricted ? 1 : 0,
       job.managedIsolation ? 1 : 0,
       job.allowAddons ? 1 : 0,
+      job.maxAssetBytes,
       job.appBaseDomain,
       job.isPublic ? 1 : 0,
     );
@@ -1695,12 +1712,14 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
         restricted: number | null;
         managed_isolation: number | null;
         allow_addons: number | null;
+        max_asset_bytes: number | null;
       }>(
         `SELECT deployment_id, org_project_id, worker_name,
            (SELECT user_id FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS user_id,
            (SELECT restricted FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS restricted,
            (SELECT managed_isolation FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS managed_isolation,
-           (SELECT allow_addons FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS allow_addons
+           (SELECT allow_addons FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS allow_addons,
+           (SELECT max_asset_bytes FROM builder_jobs WHERE builder_jobs.deployment_id = builder_gate.deployment_id) AS max_asset_bytes
          FROM builder_gate WHERE singleton = 1`,
       ),
     );
@@ -1714,6 +1733,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
           restricted: gate.restricted !== 0,
           managedIsolation: gate.managed_isolation !== 0,
           allowAddons: gate.allow_addons !== 0,
+          maxAssetBytes: gate.max_asset_bytes ?? null,
         }
       : null;
   }
@@ -1761,6 +1781,7 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
       restricted: gate.restricted,
       managedIsolation: gate.managedIsolation,
       allowAddons: gate.allowAddons,
+      maxAssetBytes: gate.maxAssetBytes,
     };
     const headers = new Headers(request.headers);
     for (const name of ['host', 'content-length', 'cf-connecting-ip', 'x-forwarded-for']) {
@@ -1940,6 +1961,14 @@ export class ProjectBuilder extends DurableObject<BuilderEnv> {
         const checked = await this.checkedWorkerUpload(job, request, gate.workerName);
         if ('refusal' in checked) {
           return this.refuseCollaborator(job, checked.refusal);
+        }
+        if (job.maxAssetBytes !== null && url.pathname.endsWith('/assets-upload-session')) {
+          for (const value of checked.settings) {
+            const sizeRefusal = deployAssetsSizeCheck(value, job.maxAssetBytes);
+            if (sizeRefusal) {
+              return this.refuseCollaborator(job, sizeRefusal.refusal);
+            }
+          }
         }
         if (!job.allowAddons) {
           for (const value of checked.settings) {
@@ -2235,6 +2264,7 @@ function toJob(row: JobRow): Job {
     restricted: row.restricted === 1,
     managedIsolation: row.managed_isolation !== 0,
     allowAddons: row.allow_addons !== 0,
+    maxAssetBytes: row.max_asset_bytes ?? null,
     appBaseDomain: row.app_base_domain ?? null,
     isPublic: row.is_public === 1,
     depsKey: row.deps_key ?? null,

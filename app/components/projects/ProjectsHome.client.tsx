@@ -16,6 +16,7 @@ import {
   TrashIcon,
   UploadIcon,
 } from '~/components/ui/inline-icons';
+import { Link } from '@tanstack/react-router';
 import { Button, buttonClassNames } from '@ui/Button';
 import { ConfirmationDialog } from '@ui/ConfirmationDialog';
 import { Menu, MenuItem } from '@ui/Menu';
@@ -125,9 +126,11 @@ export function ProjectsHome() {
         await refreshSession();
         if (!canceled) {
           setBillingBanner(
-            confirmed.subscription?.status === 'trialing'
-              ? 'Your 7-day Starter trial is active.'
-              : `Your ${confirmed.limits.label} plan is active.`,
+            confirmed.resumedApps && confirmed.resumedApps > 0
+              ? `Your ${confirmed.limits.label} plan is active. Your paused app is back online.`
+              : confirmed.subscription?.status === 'trialing'
+                ? 'Your 7-day Starter trial is active.'
+                : `Your ${confirmed.limits.label} plan is active.`,
           );
         }
       })
@@ -179,6 +182,7 @@ export function ProjectsHome() {
           </button>
         </div>
       ) : null}
+      {!confirmingCheckout && context ? <TrialStatusBanner /> : null}
       {confirmingCheckout ? (
         <div
           role="status"
@@ -996,6 +1000,71 @@ function SectionHeading({ id, action, children }: { id: string; action: ReactNod
       {action}
     </div>
   );
+}
+
+function TrialStatusBanner() {
+  const [state, setState] = useState<{ billing: BillingStatus; daysLeft: number } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadBillingStatus(controller.signal)
+      .then((billing) => {
+        if (!controller.signal.aborted) {
+          const daysLeft = billing.trial
+            ? Math.max(1, Math.ceil((billing.trial.endsAt - Date.now()) / (24 * 60 * 60_000)))
+            : 0;
+          setState({ billing, daysLeft });
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
+  if (!state) {
+    return null;
+  }
+
+  const { billing, daysLeft } = state;
+
+  if (billing.tier === 'trial' && billing.trial) {
+    return (
+      <div
+        role="status"
+        className="showcase-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs text-content-secondary"
+      >
+        <span>
+          <strong className="font-medium text-content-primary">Free trial</strong> · {daysLeft}{' '}
+          {daysLeft === 1 ? 'day' : 'days'} left · 1 simple app, 50 MB, 5 updates/day
+        </span>
+        {billing.stripeEnabled ? (
+          <Link to="/pricing" className="font-medium text-content-primary underline hover:no-underline">
+            Upgrade ($5/mo)
+          </Link>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (!billing.limits.canHost && billing.trial?.expired) {
+    return (
+      <div
+        role="alert"
+        className="showcase-card flex flex-wrap items-center justify-between gap-3 border-content-warning/30 bg-background-warning px-4 py-3 text-xs text-content-warning"
+      >
+        <span>
+          Your 7-day free trial ended. Your code stays downloadable as a ZIP. Upgrade to Starter ($5/mo) to bring your
+          app back online.
+        </span>
+        {billing.stripeEnabled ? (
+          <Link to="/pricing" className="font-semibold text-content-primary underline hover:no-underline">
+            Upgrade to Starter
+          </Link>
+        ) : null}
+      </div>
+    );
+  }
+
+  return null;
 }
 
 function EmptyProjectsOnboarding({ hasContext = true }: { hasContext?: boolean }) {

@@ -275,9 +275,36 @@ const OWN_BINDING_TYPES = new Set([
   'ratelimit',
 ]);
 
-/** Refusal shown when a plan without managed add-ons (Starter) tries to bind databases, storage, KV, or queues. */
+/** Refusal shown when a plan without managed add-ons (Free Trial or Starter) tries to bind databases, storage, KV, or queues. */
 export const STARTER_ADDONS_REFUSAL =
   'Databases, storage, and KV add-ons require the Pro ($20/mo) plan or an invited account. Upgrade in Settings.';
+
+/** Refusal shown when a Free Trial app's published static assets exceed the 50 MB trial storage limit. */
+export const TRIAL_STORAGE_REFUSAL =
+  'This app exceeds the 50 MB free trial storage limit. Upgrade to Starter ($5/mo, 1 GB) in Settings.';
+
+const assetsUploadManifestSchema = z.looseObject({
+  manifest: z.optional(z.record(z.string(), z.looseObject({ size: z.optional(z.number()) }))),
+});
+
+/** Rejects an `/assets-upload-session` manifest when its total byte size exceeds `maxBytes`. */
+export function deployAssetsSizeCheck(
+  payload: z.infer<typeof workerSettingsSchema>,
+  maxBytes: number,
+): { refusal: string } | null {
+  const parsed = assetsUploadManifestSchema.safeParse(payload);
+  if (!parsed.success || !parsed.data.manifest) {
+    return null;
+  }
+  let totalBytes = 0;
+  for (const entry of Object.values(parsed.data.manifest)) {
+    const size = Number(entry.size ?? 0);
+    if (Number.isFinite(size) && size > 0) {
+      totalBytes += size;
+    }
+  }
+  return totalBytes > maxBytes ? { refusal: TRIAL_STORAGE_REFUSAL } : null;
+}
 
 /** Rejects managed add-on bindings (D1, R2, KV, Queues, Durable Objects, Workflows, etc.) when `allowAddons` is false. */
 export function deployAddonsPolicyCheck(settings: z.infer<typeof workerSettingsSchema>): { refusal: string } | null {

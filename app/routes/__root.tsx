@@ -37,7 +37,7 @@ export const Route = createRootRoute({
       {
         name: 'description',
         content:
-          'Make and share personal apps with Gemini, Claude, or ChatGPT. Bring your own AI and go live with a 7-day free trial, then $5/mo.',
+          'Make and share personal apps with Gemini, Claude, or ChatGPT. Try free for 7 days with no card, then $5/mo.',
       },
       { name: 'application-name', content: 'GhostBuild' },
       { name: 'mcp-server', content: 'https://ghostbuild.dev/mcp' },

@@ -8,6 +8,7 @@ import { readJsonRequest } from '~/lib/.server/request-guards';
 import { getAuthSession } from '~/lib/.server/auth';
 import {
   assertCanCreateProject,
+  ensureFreeTrialStarted,
   ensureManagedUserSpace,
   fetchAccountRuntime,
   findDefaultPlatformBackend,
@@ -347,6 +348,7 @@ async function enforceManagedProjectCreation(env: Env, userId: string): Promise<
   if (!(await findDefaultPlatformBackend(env.DB, env))) {
     return null;
   }
+  await ensureFreeTrialStarted(env.DB, env, userId).catch(() => undefined);
   const gate = await assertCanCreateProject(env.DB, env, userId);
   if (!gate.allowed) {
     return Response.json({ error: gate.error, code: gate.code }, { status: gate.status, headers: NO_STORE });

@@ -67,7 +67,7 @@ When talking to users, use plain everyday language: say **project**, **remix**, 
 
 - [Home](https://ghostbuild.dev/): visual grid of your projects and projects shared with you (or Google sign-in when signed out).
 - [Explore](https://ghostbuild.dev/explore): live gallery of public apps with search and sorting.
-- [Pricing](https://ghostbuild.dev/pricing): Starter ($5/mo with a 7-day free trial), Pro ($20/mo), Scale ($50/mo), and invite-only free hosting details.
+- [Pricing](https://ghostbuild.dev/pricing): 7-day free trial (no card required: 1 simple app, 50 MB, 5 deploys/day; pauses at day 7), then Starter ($5/mo), Pro ($20/mo), Scale ($50/mo), and invite-only free hosting details.
 - [Compare](https://ghostbuild.dev/compare): how GhostBuild compares to built-in AI app builders when you already pay for Claude, Codex, or Gemini.
 - Visual profiles (`/<username>`) and project studio pages (`/<owner>/<slug>`): interactive Live Preview, Code (files, rendered Markdown, branch selector, commit diffs), Shipping, Comments, and Settings.
 - [Settings](https://ghostbuild.dev/settings): profile, username, collaborators, and command-line tokens.

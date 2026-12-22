@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import {
   assertCanCreateProject,
+  ensureFreeTrialStarted,
   ensureManagedUserSpace,
   fetchAccountRuntime,
   findDefaultPlatformBackend,
@@ -807,6 +808,7 @@ export function copyProjectAction({ request, env }: { request: Request; env: Env
       return body.response;
     }
     if (await findDefaultPlatformBackend(env.DB, env)) {
+      await ensureFreeTrialStarted(env.DB, env, session.user.id).catch(() => undefined);
       const gate = await assertCanCreateProject(env.DB, env, session.user.id);
       if (!gate.allowed) {
         return Response.json({ error: gate.error, code: gate.code }, { status: gate.status });
@@ -912,6 +914,7 @@ export async function commandLineCopyProjectAction({
  */
 async function creatableAccountNamed(_request: Request, env: Env, userId: string, name: string) {
   if (await findDefaultPlatformBackend(env.DB, env)) {
+    await ensureFreeTrialStarted(env.DB, env, userId).catch(() => undefined);
     const gate = await assertCanCreateProject(env.DB, env, userId);
     if (!gate.allowed) {
       return { status: gate.status, error: gate.error };

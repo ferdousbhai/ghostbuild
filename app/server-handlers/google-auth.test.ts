@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { controlPlaneDatabase, createProvenEmailUser, envWith, withStatementHook } from '~/test/control-plane-d1';
+import { resolveUserHostingPlan, trialEmailHash } from '~/lib/.server/hosting/plans';
 import { getAuthSession } from '~/lib/.server/auth';
 import { z } from 'zod';
 import {
@@ -148,7 +149,7 @@ describe('Google sign-in', () => {
     expect(database.prepare('SELECT COUNT(*) AS users FROM "user"').get()).toEqual({ users: 1 });
   });
 
-  it('auto-provisions a managed personal space on sign-in for invited users and blocks uninvited strangers', async () => {
+  it('auto-starts a 7-day free trial and provisions a personal space on sign-in, without resetting expired trials', async () => {
     const { env, database } = setup();
     database.exec(`
       INSERT INTO platform_hosting_backends (id, provider, account_id, host_connection_id, is_default, created_at, updated_at)
@@ -162,14 +163,31 @@ describe('Google sign-in', () => {
     const session = await sessionFrom(env, done);
     expect(session?.user).toMatchObject({ email: 'sam@acme.com' });
     expect(session?.context).toMatchObject({ personal: true, role: 'admin' });
+    expect((await resolveUserHostingPlan(env.DB, env, session!.user.id)).tier).toBe('invited');
 
-    // An uninvited visitor still signs in cleanly (for explore/likes/comments) without provisioning hosting.
-    google({ sub: 'g-stranger', email: 'stranger@acme.com', email_verified: true, name: 'Stranger' });
+    // A brand-new Google user automatically receives a 7-day no-card free trial and a personal space.
+    google({ sub: 'g-trial', email: 'trial@acme.com', email_verified: true, name: 'Taylor' });
     const { state: s2 } = await start(env);
-    const doneStranger = await completeGoogleSignInAction({ request: callback(s2), env });
-    const strangerSession = await sessionFrom(env, doneStranger);
-    expect(strangerSession?.user).toMatchObject({ email: 'stranger@acme.com' });
-    expect(strangerSession?.context).toBeNull();
+    const doneTrial = await completeGoogleSignInAction({ request: callback(s2), env });
+    const trialSession = await sessionFrom(env, doneTrial);
+    expect(trialSession?.user).toMatchObject({ email: 'trial@acme.com' });
+    expect(trialSession?.context).toMatchObject({ personal: true, role: 'admin' });
+    expect((await resolveUserHostingPlan(env.DB, env, trialSession!.user.id)).tier).toBe('trial');
+
+    // Someone whose trial already expired gets no second trial and no newly provisioned hosting space.
+    const expiredHash = await trialEmailHash('expired@acme.com');
+    database
+      .prepare(
+        'INSERT INTO hosting_trials (email_hash, user_id, started_at, ends_at, paused_at) VALUES (?, NULL, ?, ?, ?)',
+      )
+      .run(expiredHash, 1_000, 2_000, 2_000);
+    google({ sub: 'g-expired', email: 'expired@acme.com', email_verified: true, name: 'Expired' });
+    const { state: s3 } = await start(env);
+    const doneExpired = await completeGoogleSignInAction({ request: callback(s3), env });
+    const expiredSession = await sessionFrom(env, doneExpired);
+    expect(expiredSession?.user).toMatchObject({ email: 'expired@acme.com' });
+    expect(expiredSession?.context).toBeNull();
+    expect((await resolveUserHostingPlan(env.DB, env, expiredSession!.user.id)).tier).toBe('none');
   });
 
   it('finds the same user when their Google email changes', async () => {

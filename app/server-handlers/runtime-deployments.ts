@@ -19,6 +19,7 @@ import {
 } from '~/lib/cloudflare/data/project-deployments.server';
 import { findMembership, isActiveAdmin } from '~/lib/cloudflare/data/organization-access.server';
 import { recordPublication } from '~/lib/cloudflare/data/posts.server';
+import { FREE_TRIAL_STORAGE_BYTES } from '~/lib/hosting-plans';
 import { json, openProject } from './runtime-projects';
 
 /**
@@ -99,10 +100,10 @@ async function checkManagedDeployQuota(args: {
   accountId: string;
   projectId: string;
   fallbackUserId: string;
-}): Promise<{ isManagedPlatform: boolean; allowAddons: boolean } | Response> {
+}): Promise<{ isManagedPlatform: boolean; allowAddons: boolean; maxAssetBytes: number | null } | Response> {
   const isManagedPlatform = await isPlatformHostingAccount(args.env.DB, args.accountId);
   if (!isManagedPlatform) {
-    return { isManagedPlatform: false, allowAddons: true };
+    return { isManagedPlatform: false, allowAddons: true, maxAssetBytes: null };
   }
   const ownerRow = await args.env.DB.prepare('SELECT created_by FROM org_projects WHERE id = ?1')
     .bind(args.projectId)
@@ -111,7 +112,11 @@ async function checkManagedDeployQuota(args: {
   if (!gate.allowed) {
     return json({ error: gate.error, code: gate.code }, gate.status);
   }
-  return { isManagedPlatform: true, allowAddons: gate.plan.limits.allowAddons };
+  return {
+    isManagedPlatform: true,
+    allowAddons: gate.plan.limits.allowAddons,
+    maxAssetBytes: gate.plan.tier === 'trial' ? FREE_TRIAL_STORAGE_BYTES : null,
+  };
 }
 
 /** `runtime-projects/deployments/claim`: builds and deploys this commit of this branch, exactly once. */
@@ -130,7 +135,7 @@ export async function runtimeDeploymentClaimAction(args: { request: Request; env
   if (quota instanceof Response) {
     return quota;
   }
-  const { isManagedPlatform, allowAddons } = quota;
+  const { isManagedPlatform, allowAddons, maxAssetBytes } = quota;
   const { deployment, claimed } = await claimDeployment(args.env.DB, {
     projectId: project.id,
     branch: body.branch,
@@ -157,6 +162,7 @@ export async function runtimeDeploymentClaimAction(args: { request: Request; env
       restricted: deployment.restricted,
       managedIsolation: isManagedPlatform,
       allowAddons,
+      maxAssetBytes,
       appBaseDomain,
       isPublic: project.visibility === 'public',
       repo: project.repo,

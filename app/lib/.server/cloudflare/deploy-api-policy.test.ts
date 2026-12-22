@@ -3,8 +3,10 @@ import { z } from 'zod';
 import {
   deployAddonsPolicyCheck,
   deployApiDecision,
+  deployAssetsSizeCheck,
   deployBindingsCheck,
   STARTER_ADDONS_REFUSAL,
+  TRIAL_STORAGE_REFUSAL,
   workerSettingsSchema,
 } from './deploy-api-policy';
 import recordedRequests from './deploy-api-recorded-requests.json';
@@ -197,5 +199,20 @@ describe('Starter plan add-on policy', () => {
     ]) {
       expect(deployAddonsPolicyCheck({ bindings: [binding] })).toEqual({ refusal: STARTER_ADDONS_REFUSAL });
     }
+  });
+
+  it('rejects published asset manifests that exceed the free trial storage limit', () => {
+    expect(
+      deployAssetsSizeCheck(
+        { manifest: { '/index.html': { hash: 'a', size: 10_000_000 }, '/app.js': { hash: 'b', size: 40_000_000 } } },
+        50_000_000,
+      ),
+    ).toBeNull();
+    expect(
+      deployAssetsSizeCheck(
+        { manifest: { '/index.html': { hash: 'a', size: 10_000_000 }, '/video.mp4': { hash: 'b', size: 40_000_001 } } },
+        50_000_000,
+      ),
+    ).toEqual({ refusal: TRIAL_STORAGE_REFUSAL });
   });
 });

@@ -13,7 +13,12 @@ import {
   type BillingStatus,
   type OperatorInvite,
 } from '~/lib/billing-api';
-import { formatUsageRequests, formatUsageStorage, type PaidHostingPlan } from '~/lib/hosting-plans';
+import {
+  formatStorageAllowance,
+  formatUsageRequests,
+  formatUsageStorage,
+  type PaidHostingPlan,
+} from '~/lib/hosting-plans';
 import { trackFunnelEvent } from '~/lib/funnel';
 import { trackGoogleAdsPurchase } from '~/lib/google-ads';
 import { messageOf } from '~/lib/json-request';
@@ -66,9 +71,11 @@ export function HostingPlanCard() {
           setBanner({
             tone: 'success',
             text:
-              confirmed.subscription?.status === 'trialing'
-                ? 'Your 7-day Starter trial is active.'
-                : `Your ${confirmed.limits.label} plan is active.`,
+              confirmed.resumedApps && confirmed.resumedApps > 0
+                ? `Your ${confirmed.limits.label} plan is active. Your paused app is back online.`
+                : confirmed.subscription?.status === 'trialing'
+                  ? 'Your 7-day Starter trial is active.'
+                  : `Your ${confirmed.limits.label} plan is active.`,
           });
           clearQuery();
         })
@@ -148,12 +155,15 @@ export function HostingPlanPanel({ status }: { status: BillingStatus }) {
   };
 
   const hasActivePaidSub = status.subscription?.status === 'active' || status.subscription?.status === 'trialing';
-  const starterTrialEligible = status.starterTrialEligible ?? status.subscription === null;
   const showPlanOptions =
-    status.tier === 'none' || status.tier === 'starter' || status.tier === 'invited' || status.tier === 'pro';
+    status.tier === 'none' ||
+    status.tier === 'trial' ||
+    status.tier === 'starter' ||
+    status.tier === 'invited' ||
+    status.tier === 'pro';
   const measuredUsageSummary =
     status.limits.canHost && status.usage.usageMeasuredAt
-      ? ` · ${formatUsageRequests(status.usage.requests30d ?? 0)} / ${formatUsageRequests(status.limits.includedRequestsPerMonth ?? 0)} visits (30d) · ${formatUsageStorage(status.usage.storageBytes ?? 0)} / ${status.limits.includedStorageGb ?? 0} GB`
+      ? ` · ${formatUsageRequests(status.usage.requests30d ?? 0)} / ${formatUsageRequests(status.limits.includedRequestsPerMonth ?? 0)} visits (30d) · ${formatUsageStorage(status.usage.storageBytes ?? 0)} / ${formatStorageAllowance(status.limits.includedStorageGb ?? 0)}`
       : '';
 
   return (
@@ -179,6 +189,19 @@ export function HostingPlanPanel({ status }: { status: BillingStatus }) {
             : 'Your 7-day free trial is active. Cancel anytime in '}
           <strong>Manage billing</strong>.
         </div>
+      ) : status.tier === 'trial' && status.trial ? (
+        <div className="rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-3.5 py-2.5 text-xs text-content-secondary">
+          Your 7-day free trial ends on {new Date(status.trial.endsAt).toLocaleDateString()}. Your live app pauses
+          automatically at day 7 unless you upgrade; your code stays downloadable as a ZIP.
+        </div>
+      ) : status.tier === 'none' && status.trial?.expired ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-content-warning/30 bg-background-warning px-3.5 py-2.5 text-xs text-content-warning"
+        >
+          Your 7-day free trial ended. Upgrade to Starter ($5/mo) to bring your app back online. Your code stays
+          downloadable as a ZIP.
+        </div>
       ) : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="grid gap-1">
@@ -196,10 +219,10 @@ export function HostingPlanPanel({ status }: { status: BillingStatus }) {
           </div>
           <p className="text-xs text-content-secondary">
             {status.limits.canHost
-              ? `${status.usage.projectCount} / ${status.limits.maxProjects} apps · ${status.usage.deploysToday} / ${status.limits.maxDeploysPerDay} updates today${measuredUsageSummary}${status.limits.allowAddons ? ' · databases & file uploads included' : ' · websites & simple apps'}`
+              ? `${status.usage.projectCount} / ${status.limits.maxProjects} ${status.limits.maxProjects === 1 ? 'app' : 'apps'} · ${status.usage.deploysToday} / ${status.limits.maxDeploysPerDay} updates today${measuredUsageSummary}${status.limits.allowAddons ? ' · databases & file uploads included' : ' · websites & simple apps'}`
               : status.stripeEnabled
-                ? starterTrialEligible
-                  ? 'Start with a 7-day free trial on Starter. Browsing and collaborating on shared apps are free.'
+                ? status.trial?.expired
+                  ? 'Your 7-day free trial ended. Pick a plan to keep hosting. Browsing and collaborating on shared apps are free.'
                   : 'Pick a plan to host your own apps. Browsing, commenting, and collaborating on shared apps are free.'
                 : 'Personal hosting is currently invite-only. Browsing, commenting, and collaborating on shared apps are free.'}
           </p>
@@ -223,7 +246,7 @@ export function HostingPlanPanel({ status }: { status: BillingStatus }) {
               <li>10 updates/day · 1 collaborator</li>
               <li>Websites &amp; simple apps</li>
             </ul>
-            {status.tier === 'none' ? (
+            {status.tier === 'none' || status.tier === 'trial' ? (
               status.stripeEnabled ? (
                 <Button
                   size="xs"
@@ -232,7 +255,7 @@ export function HostingPlanPanel({ status }: { status: BillingStatus }) {
                   disabled={busyPlan !== null}
                   onClick={() => void checkout('starter')}
                 >
-                  {starterTrialEligible ? 'Start 7-day free trial' : 'Choose Starter'}
+                  {status.tier === 'trial' || status.trial?.expired ? 'Upgrade to Starter' : 'Choose Starter'}
                 </Button>
               ) : (
                 <span className="text-[11px] text-content-tertiary">Invite-only beta; checkout opening soon</span>

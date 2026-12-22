@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/mini';
 import { createAuthSession } from '~/lib/.server/auth';
-import { resolveUserHostingPlan } from '~/lib/.server/hosting/plans';
+import { ensureFreeTrialStarted, resolveUserHostingPlan } from '~/lib/.server/hosting/plans';
 import { verifyStripeWebhookSignature } from '~/lib/.server/hosting/stripe';
 import { controlPlaneDatabase, createProvenEmailUser, envWith } from '~/test/control-plane-d1';
 import {
@@ -448,7 +448,7 @@ describe('billing & operator invites server handlers', () => {
     expect(resolved.limits.maxCollaboratorsPerProject).toBe(15);
   });
 
-  it('grants a 7-day card-upfront trial on first Starter checkout only, handles trialing webhooks, and blocks repeat trials', async () => {
+  it('surfaces active no-card trial status, bills Starter directly without double-trialing, and handles Stripe trialing webhooks', async () => {
     const { db, env, alice, aliceCookie } = await setupWorld();
     const nowSec = Math.floor(Date.now() / 1000);
     const trialEndSec = nowSec + 7 * 86_400;
@@ -460,22 +460,22 @@ describe('billing & operator invites server handlers', () => {
         const url = input instanceof Request ? input.url : String(input);
         if (url === 'https://api.stripe.com/v1/checkout/sessions' && init?.method === 'POST') {
           stripeCalls.push({ url, body: String(init.body ?? '') });
-          return Response.json({ id: 'cs_test_trial_1', url: 'https://checkout.stripe.com/c/pay/cs_test_trial_1' });
+          return Response.json({ id: 'cs_test_starter_1', url: 'https://checkout.stripe.com/c/pay/cs_test_starter_1' });
         }
-        if (url.startsWith('https://api.stripe.com/v1/checkout/sessions/cs_test_trial_1')) {
+        if (url.startsWith('https://api.stripe.com/v1/checkout/sessions/cs_test_starter_1')) {
           return Response.json({
-            id: 'cs_test_trial_1',
+            id: 'cs_test_starter_1',
             status: 'complete',
-            payment_status: 'no_payment_required',
-            customer: 'cus_alice_trial',
+            payment_status: 'paid',
+            customer: 'cus_alice_starter',
             client_reference_id: alice.id,
-            metadata: { userId: alice.id, plan: 'starter', trialDays: '7' },
+            metadata: { userId: alice.id, plan: 'starter' },
             subscription: {
-              id: 'sub_alice_trial',
-              status: 'trialing',
-              trial_end: trialEndSec,
+              id: 'sub_alice_starter',
+              status: 'active',
+              current_period_end: nowSec + 30 * 86_400,
               cancel_at_period_end: false,
-              items: { data: [{ price: { id: STARTER_PRICE }, current_period_end: trialEndSec }] },
+              items: { data: [{ price: { id: STARTER_PRICE }, current_period_end: nowSec + 30 * 86_400 }] },
             },
           });
         }
@@ -493,6 +493,7 @@ describe('billing & operator invites server handlers', () => {
           payment_status?: string;
           amount_paid?: number;
           status?: string;
+          trial_end?: number;
           client_reference_id?: string;
           metadata?: { userId?: string; plan?: string; trialDays?: string };
         };
@@ -512,29 +513,27 @@ describe('billing & operator invites server handlers', () => {
       });
     };
 
-    // New user is eligible for the Starter trial.
-    const beforeStatus = z.looseObject({ starterTrialEligible: z.boolean() }).parse(
-      await (
-        await billingStatusAction({
-          env,
-          request: new Request(`${ORIGIN}/api/billing/status`, { headers: { cookie: aliceCookie } }),
-        })
-      ).json(),
-    );
-    expect(beforeStatus.starterTrialEligible).toBe(true);
-
-    // Pro checkout does NOT receive a free trial.
-    await billingCheckoutAction({
-      env,
-      request: new Request(`${ORIGIN}/api/billing/checkout`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: ORIGIN, cookie: aliceCookie },
-        body: JSON.stringify({ plan: 'pro' }),
-      }),
+    // Start Alice's 7-day no-card free trial and verify status payload.
+    await ensureFreeTrialStarted(db, env, alice.id);
+    const trialStatus = z
+      .looseObject({
+        tier: z.string(),
+        trial: z.nullable(z.looseObject({ active: z.boolean(), expired: z.boolean() })),
+      })
+      .parse(
+        await (
+          await billingStatusAction({
+            env,
+            request: new Request(`${ORIGIN}/api/billing/status`, { headers: { cookie: aliceCookie } }),
+          })
+        ).json(),
+      );
+    expect(trialStatus).toMatchObject({
+      tier: 'trial',
+      trial: { active: true, expired: false },
     });
-    expect(stripeCalls[0]?.body).not.toContain('trial_period_days');
 
-    // First Starter checkout requests a 7-day trial with card collected upfront.
+    // Upgrading to Starter or Pro does NOT inject a second Stripe trial_period_days.
     await billingCheckoutAction({
       env,
       request: new Request(`${ORIGIN}/api/billing/checkout`, {
@@ -543,74 +542,55 @@ describe('billing & operator invites server handlers', () => {
         body: JSON.stringify({ plan: 'starter' }),
       }),
     });
-    expect(stripeCalls[1]?.body).toContain('subscription_data%5Btrial_period_days%5D=7');
-    expect(stripeCalls[1]?.body).toContain('payment_method_collection=always');
+    expect(stripeCalls[0]?.body).not.toContain('trial_period_days');
 
-    // Redirect confirmation activates Starter in `trialing` status with trial end preserved.
+    // Redirect confirmation upgrades Alice from trial -> active Starter.
     const confirmRes = await billingConfirmAction({
       env,
       request: new Request(`${ORIGIN}/api/billing/confirm`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: ORIGIN, cookie: aliceCookie },
-        body: JSON.stringify({ sessionId: 'cs_test_trial_1' }),
+        body: JSON.stringify({ sessionId: 'cs_test_starter_1' }),
       }),
     });
     expect(confirmRes.status).toBe(200);
-    const confirmed = z
-      .looseObject({
-        tier: z.string(),
-        starterTrialEligible: z.boolean(),
-        subscription: z.nullable(z.looseObject({ status: z.string(), currentPeriodEnd: z.nullable(z.number()) })),
-      })
-      .parse(await confirmRes.json());
-    expect(confirmed).toMatchObject({
+    expect(
+      z
+        .looseObject({
+          tier: z.string(),
+          subscription: z.nullable(z.looseObject({ status: z.string() })),
+        })
+        .parse(await confirmRes.json()),
+    ).toMatchObject({
       tier: 'starter',
-      starterTrialEligible: false,
-      subscription: { status: 'trialing', currentPeriodEnd: trialEndSec * 1000 },
+      subscription: { status: 'active' },
     });
 
-    // Late checkout.session.completed (`no_payment_required`) and $0 trial invoice keep `trialing` and `currentPeriodEnd`.
+    // Stripe trialing webhooks (e.g. from a promo) still transition cleanly to active on paid invoice.
     await postWebhook({
-      type: 'checkout.session.completed',
+      type: 'customer.subscription.updated',
       data: {
         object: {
-          customer: 'cus_alice_trial',
-          subscription: 'sub_alice_trial',
-          payment_status: 'no_payment_required',
-          client_reference_id: alice.id,
-          metadata: { userId: alice.id, plan: 'starter', trialDays: '7' },
+          id: 'sub_alice_starter',
+          customer: 'cus_alice_starter',
+          status: 'trialing',
+          trial_end: trialEndSec,
         },
       },
     });
     await postWebhook({
       type: 'invoice.paid',
-      data: { object: { customer: 'cus_alice_trial', subscription: 'sub_alice_trial', amount_paid: 0 } },
+      data: { object: { customer: 'cus_alice_starter', subscription: 'sub_alice_starter', amount_paid: 0 } },
     });
     expect((await resolveUserHostingPlan(db, env, alice.id)).subscription).toMatchObject({
       status: 'trialing',
       currentPeriodEnd: trialEndSec * 1000,
     });
 
-    // Once the first paid charge ($5) succeeds, status transitions to `active`.
     await postWebhook({
       type: 'invoice.paid',
-      data: { object: { customer: 'cus_alice_trial', subscription: 'sub_alice_trial', amount_paid: 500 } },
+      data: { object: { customer: 'cus_alice_starter', subscription: 'sub_alice_starter', amount_paid: 500 } },
     });
     expect((await resolveUserHostingPlan(db, env, alice.id)).subscription?.status).toBe('active');
-
-    // After canceling, returning to Starter does NOT get a second free trial.
-    await postWebhook({
-      type: 'customer.subscription.deleted',
-      data: { object: { id: 'sub_alice_trial', customer: 'cus_alice_trial', status: 'canceled' } },
-    });
-    await billingCheckoutAction({
-      env,
-      request: new Request(`${ORIGIN}/api/billing/checkout`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', origin: ORIGIN, cookie: aliceCookie },
-        body: JSON.stringify({ plan: 'starter' }),
-      }),
-    });
-    expect(stripeCalls[2]?.body).not.toContain('trial_period_days');
   });
 });

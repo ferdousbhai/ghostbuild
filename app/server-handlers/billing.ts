@@ -1,5 +1,5 @@
 import * as z from 'zod/mini';
-import { ensureManagedUserSpace } from '~/lib/.server/hosting';
+import { ensureManagedUserSpace, resumePausedTrialProjects } from '~/lib/.server/hosting';
 import {
   addHostingInvite,
   findSubscriptionUserByStripeIds,
@@ -19,12 +19,12 @@ import {
 } from '~/lib/.server/hosting/stripe';
 import { publicOrigin } from '~/lib/.server/public-origin';
 import { readJsonRequest, withinAddressRateLimit } from '~/lib/.server/request-guards';
-import { STARTER_TRIAL_DAYS, type PaidHostingPlan, type SubscriptionStatus } from '~/lib/hosting-plans';
+import type { PaidHostingPlan, SubscriptionStatus } from '~/lib/hosting-plans';
 import { signedIn } from './signed-in';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 
-async function buildBillingStatusPayload(env: Env, userId: string) {
+async function buildBillingStatusPayload(env: Env, userId: string, extras?: { resumedApps?: number }) {
   const plan = await resolveUserHostingPlan(env.DB, env, userId);
   const stripe = readStripeConfig(env);
   return {
@@ -34,7 +34,8 @@ async function buildBillingStatusPayload(env: Env, userId: string) {
     invited: plan.invited,
     isOperator: plan.isOperator,
     stripeEnabled: stripe.configured,
-    starterTrialEligible: plan.subscription === null,
+    trial: plan.trial,
+    resumedApps: extras?.resumedApps ?? 0,
     subscription: plan.subscription
       ? {
           plan: plan.subscription.plan,
@@ -95,7 +96,6 @@ export function billingCheckoutAction({ request, env }: { request: Request; env:
         email: session.user.email,
         customerId: existingSub?.stripeCustomerId ?? null,
         plan: body.data.plan,
-        trialPeriodDays: body.data.plan === 'starter' && existingSub === null ? STARTER_TRIAL_DAYS : undefined,
         successUrl: `${origin}/?billing=success&session_id={CHECKOUT_SESSION_ID}`,
         cancelUrl: `${origin}/pricing?billing=canceled`,
       });
@@ -135,6 +135,7 @@ export function billingConfirmAction({ request, env }: { request: Request; env: 
           { status: 403, headers: NO_STORE },
         );
       }
+      let resumedApps = 0;
       if (checkout.complete) {
         const plan =
           planForStripePriceId(stripe, checkout.priceId) ?? parsePaidPlan(checkout.metadataPlan) ?? 'starter';
@@ -150,9 +151,15 @@ export function billingConfirmAction({ request, env }: { request: Request; env: 
         });
         if (status === 'active' || status === 'trialing') {
           await ensureManagedUserSpace(env.DB, env, session.user.id).catch(() => undefined);
+          const resumed = await resumePausedTrialProjects({ env, userId: session.user.id }).catch(() => ({
+            resumedWorkers: 0,
+          }));
+          resumedApps = resumed.resumedWorkers;
         }
       }
-      return Response.json(await buildBillingStatusPayload(env, session.user.id), { headers: NO_STORE });
+      return Response.json(await buildBillingStatusPayload(env, session.user.id, { resumedApps }), {
+        headers: NO_STORE,
+      });
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : 'Checkout could not be confirmed.' },
@@ -309,6 +316,7 @@ export async function billingWebhookAction({ request, env }: { request: Request;
         cancelAtPeriodEnd: false,
       });
       await ensureManagedUserSpace(env.DB, env, userId).catch(() => undefined);
+      await resumePausedTrialProjects({ env, userId }).catch(() => undefined);
     }
     return Response.json({ received: true }, { headers: NO_STORE });
   }
@@ -344,6 +352,7 @@ export async function billingWebhookAction({ request, env }: { request: Request;
       });
       if (status === 'active' || status === 'trialing') {
         await ensureManagedUserSpace(env.DB, env, userId).catch(() => undefined);
+        await resumePausedTrialProjects({ env, userId }).catch(() => undefined);
       }
     }
     return Response.json({ received: true }, { headers: NO_STORE });
@@ -368,6 +377,7 @@ export async function billingWebhookAction({ request, env }: { request: Request;
         cancelAtPeriodEnd: false,
       });
       await ensureManagedUserSpace(env.DB, env, matched.userId).catch(() => undefined);
+      await resumePausedTrialProjects({ env, userId: matched.userId }).catch(() => undefined);
     }
     return Response.json({ received: true }, { headers: NO_STORE });
   }
@@ -429,6 +439,7 @@ export function operatorAddInviteAction({ request, env }: { request: Request; en
     });
     if (added.existingUserId) {
       await ensureManagedUserSpace(env.DB, env, added.existingUserId).catch(() => undefined);
+      await resumePausedTrialProjects({ env, userId: added.existingUserId }).catch(() => undefined);
     }
     return Response.json({ invites: await listHostingInvites(env.DB) }, { status: 201, headers: NO_STORE });
   });

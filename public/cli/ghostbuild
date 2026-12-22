@@ -2041,7 +2041,7 @@ When connected to `https://ghostbuild.dev/mcp` (Gemini web + Android/iOS via `ge
 
 - If `ghostbuild` is not installed yet, run `curl -fsSL https://ghostbuild.dev/install.sh | bash` and put `$HOME/.local/bin` on `PATH` for this session (this also installs the skill for Antigravity, Claude Code, Codex, OpenCode, and other harnesses).
 - If not signed in (`ghostbuild auth status` fails), run `ghostbuild auth login` and tell the user in one short sentence to sign in with Google and click **Approve connection** in the browser tab that just opened.
-- Hosting on GhostBuild requires an invited account or a hosting plan (Starter $5/mo with a 7-day free trial for 3 projects, Pro $20/mo for 20 projects with database/storage/KV add-ons, Scale $50/mo for 50 projects; manage in Settings or `/pricing`). Anyone signed in with Google can explore, like, follow, comment, and collaborate on shared projects.
+- Hosting on GhostBuild starts with an automatic 7-day free trial (no card required: 1 simple app, 50 MB storage, 5 deploys/day; pauses automatically at day 7), then Starter $5/mo (3 projects, 1 GB), Pro $20/mo (20 projects with database/storage/KV add-ons), or Scale $50/mo (50 projects); manage in Settings or `/pricing`. Anyone signed in with Google can explore, like, follow, comment, and collaborate on shared projects.
 
 ## Storing code projects & shipping live
 

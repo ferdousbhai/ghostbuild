@@ -2,8 +2,10 @@ import * as z from 'zod/mini';
 import { getJson, postJson } from '~/lib/json-request';
 import type { PaidHostingPlan } from '~/lib/hosting-plans';
 
+const tierSchema = z.enum(['none', 'trial', 'invited', 'starter', 'pro', 'scale', 'operator']);
+
 const limitsSchema = z.object({
-  tier: z.enum(['none', 'invited', 'starter', 'pro', 'scale', 'operator']),
+  tier: tierSchema,
   label: z.string(),
   priceMonthlyUsd: z.nullable(z.number()),
   maxProjects: z.number(),
@@ -16,8 +18,16 @@ const limitsSchema = z.object({
   canHost: z.boolean(),
 });
 
+const trialSchema = z.object({
+  startedAt: z.number(),
+  endsAt: z.number(),
+  pausedAt: z.nullable(z.number()),
+  active: z.boolean(),
+  expired: z.boolean(),
+});
+
 const billingStatusSchema = z.object({
-  tier: z.enum(['none', 'invited', 'starter', 'pro', 'scale', 'operator']),
+  tier: tierSchema,
   limits: limitsSchema,
   usage: z.object({
     projectCount: z.number(),
@@ -30,7 +40,8 @@ const billingStatusSchema = z.object({
   invited: z.boolean(),
   isOperator: z.boolean(),
   stripeEnabled: z.boolean(),
-  starterTrialEligible: z.optional(z.boolean()),
+  trial: z.optional(z.nullable(trialSchema)),
+  resumedApps: z.optional(z.number()),
   subscription: z.nullable(
     z.object({
       plan: z.enum(['starter', 'pro', 'scale']),

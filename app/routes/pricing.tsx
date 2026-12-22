@@ -15,7 +15,7 @@ export const Route = createFileRoute('/pricing')({
     createPublicPageHead({
       title: 'Pricing | GhostBuild',
       description:
-        'Simple hosting for apps you make with your own AI: 7-day free trial on Starter ($5/mo after), $20/mo Pro, or $50/mo Scale.',
+        'Simple hosting for apps you make with your own AI: 7-day free trial with no card required, then $5/mo Starter, $20/mo Pro, or $50/mo Scale.',
       path: '/pricing',
     }),
   component: PricingRoute,
