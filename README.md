@@ -1,4 +1,6 @@
-# GhostBuild
+# GhostBuild (Retired)
+
+> **Deprecated (2026-12-23):** GhostBuild has been shut down and is no longer accepting new accounts, deploys, or MCP connections. This repository stays up as a public archive. Active work now lives at [Omacloud](https://omacloud.computer) and [ferdousbhai.com](https://ferdousbhai.com).
 
 Personal software hosting: one place to store your code and deploy live web apps, using familiar git or remote MCP.
 
